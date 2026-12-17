@@ -9,6 +9,9 @@ let PROFILE = kkLoadState();
 let ROUND = null; // transient round state, see startRound()
 let SCREEN = 'menu';
 const STORAGE_OK = kkStorageWorks();
+// Phones/tablets with no hardware keyboard can't send keydown events for
+// typing practice — say so up front instead of a silently dead game.
+const TOUCH_ONLY = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
 
 const appEl = document.getElementById('app');
 
@@ -55,6 +58,11 @@ function renderMenu() {
         ⚠️ Det går inte att spara här. Öppna spelet från en webbadress
         (http/https), inte en fil, så att dina poäng sparas.
       </p>`}
+    ${TOUCH_ONLY ? `
+      <p class="save-warn" role="status">
+        ⌨️ Tangentbordsligan spelas med ett riktigt tangentbord. Koppla in
+        ett tangentbord, eller spela på en dator.
+      </p>` : ''}
 
     <div class="avatar-row" role="group" aria-label="Välj din figur">
       ${KK_AVATARS.map((a) => `
@@ -201,6 +209,10 @@ function beginRound(levelId) {
   const masteryMap = masteryMapFor(level);
   const items = kkComposeRound(level.pool, masteryMap, KK_ROUND_SIZE);
   ROUND = {
+    // Working copies, committed to PROFILE only in finishRound() — leaving
+    // mid-round (← Meny) must not write any progress (docs/PROGRESSION.md).
+    mastery: JSON.parse(JSON.stringify(masteryMap)),
+    keyTimes: { ...PROFILE.stats.keyTimes },
     levelId,
     level,
     items,
@@ -214,6 +226,7 @@ function beginRound(levelId) {
     feedback: null,
     hint: null,
     shakeToken: 0,
+    shakeShown: 0,
     pendingAdvance: false,
     advanceTimer: null,
     // Progression instrumentation (silent — see docs/PROGRESSION.md Phase 1).
@@ -258,6 +271,9 @@ function handleKeydown(e) {
   else return;
 
   if (key === ' ') e.preventDefault();
+  // A held-down key auto-repeats; only the first press counts, so a child
+  // resting a finger never racks up a string of misses.
+  if (e.repeat) return;
 
   // Silent timing capture (docs/PROGRESSION.md Phase 1): sum inter-key gaps,
   // dropping any pause longer than KK_IDLE_CAP_MS so a distracted child is
@@ -299,7 +315,7 @@ function handleKeydown(e) {
 function completeItem() {
   const item = currentItem();
   const outcome = ROUND.missCount === 0 ? 'first' : ROUND.missCount <= 2 ? 'retry' : 'struggle';
-  const masteryMap = masteryMapFor(ROUND.level);
+  const masteryMap = ROUND.mastery;
   kkUpdateMastery(masteryMap, item, outcome);
   ROUND.touchedItems.push({ item, box: masteryMap[item].box, outcome });
   ROUND.tally[outcome]++;
@@ -314,8 +330,8 @@ function completeItem() {
   if (ROUND.level.kind === 'char' && outcome === 'first' && ROUND.itemShownAt) {
     const react = performance.now() - ROUND.itemShownAt;
     if (react >= 60 && react <= 8000) {
-      const prev = PROFILE.stats.keyTimes[item];
-      if (!prev || react < prev) PROFILE.stats.keyTimes[item] = Math.round(react);
+      const prev = ROUND.keyTimes[item];
+      if (!prev || react < prev) ROUND.keyTimes[item] = Math.round(react);
     }
   }
 
@@ -367,6 +383,8 @@ function finishRound() {
   const stars = ratio >= 0.8 ? 3 : ratio >= 0.5 ? 2 : 1;
   const crownsEarned = tally.first * 2 + tally.retry * 1 + tally.struggle * 1;
 
+  PROFILE.mastery[ROUND.level.masteryKey] = ROUND.mastery;
+  PROFILE.stats.keyTimes = ROUND.keyTimes;
   PROFILE.bestStars[levelId] = Math.max(PROFILE.bestStars[levelId] || 0, stars);
   const idx = levelIndex(levelId);
   const next = KK_LEVELS[idx + 1];
@@ -468,7 +486,8 @@ function renderGame() {
   `;
 
   const stageEl = document.getElementById('stage');
-  if (ROUND.shakeToken) {
+  if (ROUND.shakeToken !== ROUND.shakeShown) {
+    ROUND.shakeShown = ROUND.shakeToken;
     stageEl.classList.add('shake');
     setTimeout(() => stageEl.classList.remove('shake'), 300);
   }
@@ -545,8 +564,9 @@ function kkProgressBlockHtml(delta, st, level, steady) {
 function renderResult({ stars, crownsEarned, levelId, next, delta, steady, levelStat }) {
   SCREEN = 'result';
   const level = levelById(levelId);
+  const flawless = ROUND.tally.first === ROUND.items.length;
   const msg = stars === 3
-    ? 'Felfritt! Du spelar i proffsligan.'
+    ? (flawless ? 'Felfritt! Du spelar i proffsligan.' : 'Toppenpass! Du spelar i proffsligan.')
     : stars === 2
       ? 'Bra pass – lite mer träning så sitter allt.'
       : 'Bra kämpat! Varje pass gör dig bättre.';

@@ -77,6 +77,18 @@ js/
 └── app.js        screens, round state machine, event wiring
 ```
 
+## Tests
+
+Logic tests for mastery, progression and storage sanitising — no
+dependencies, Node 20+:
+
+```bash
+node --test tests/*.test.js
+```
+
+The game needs a hardware keyboard; on a touch-only device the menu says
+so instead of presenting a game that can't receive keystrokes.
+
 ## Deployment
 
 Hosted on **Azure Static Web Apps** (Free tier):
